@@ -13,20 +13,17 @@ on:
     - cron: "0 6 * * 1" # Every Monday at 06:00 UTC
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
 concurrency:
   group: pages
   cancel-in-progress: false
 
 jobs:
-  build-and-deploy:
+  build:
     runs-on: ubuntu-latest
     container:
       image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
+    permissions:
+      contents: read
     env:
       REPO: "https://downloads.claude.ai/claude-desktop/apt/stable"
     steps:
@@ -37,7 +34,7 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          dnf install -y rpm-build rpm-sign createrepo_c binutils tar xz curl gnupg2
+          dnf install -y rpm-build binutils tar xz curl gnupg2
       - name: Verify Anthropic repository signature
         run: |
           gpg --batch --import "ANTHROPIC-APT-KEY.asc"
@@ -111,7 +108,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/rpmbuild"/{BUILD,RPMS,SOURCES/unpacked,SPECS,SRPMS}
           ar x claude-desktop.deb
-          tar -xJf data.tar.xz -C "$RUNNER_TEMP/rpmbuild/SOURCES/unpacked"
+          tar --no-same-owner -xJf data.tar.xz -C "$RUNNER_TEMP/rpmbuild/SOURCES/unpacked"
 
           sed "s/@VERSION@/$PACKAGE_VERSION/g" \
             "$GITHUB_WORKSPACE/claude-desktop.spec" > "$RUNNER_TEMP/rpmbuild/SPECS/claude-desktop.spec"
@@ -140,19 +137,60 @@ jobs:
             exit 1
           fi
 
+      - name: Upload unsigned RPM artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: unsigned-rpm
+          path: ${{ runner.temp }}/rpmbuild/RPMS/x86_64/*.rpm
+          retention-days: 1
+
+  sign-and-deploy:
+    needs:
+      - build
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install signing dependencies
+        run: |
+          dnf install -y rpm-sign createrepo_c gnupg2
+
+      - name: Download unsigned RPM artifact
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: unsigned-rpm
+          path: ${{ runner.temp }}/unsigned-rpm
+
       - name: Prepare Pages artifact
         run: |
           mkdir -p "$GITHUB_WORKSPACE/public"
-          cp "$RUNNER_TEMP/rpmbuild/RPMS/x86_64/"*.rpm "$GITHUB_WORKSPACE/public/"
+          cp "$RUNNER_TEMP/unsigned-rpm/"*.rpm "$GITHUB_WORKSPACE/public/"
           cp "$GITHUB_WORKSPACE/RPM-GPG-KEY-claude-desktop" "$GITHUB_WORKSPACE/public/"
           touch "$GITHUB_WORKSPACE/public/.nojekyll"
 
       - name: Sign RPM
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        shell: bash
         run: |
+          set -euo pipefail
+
           printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+
           KEY_NAME=$(gpg --list-secret-keys --with-colons | awk -F: '/^uid:/ {print $10; exit}')
+          if [ -z "$KEY_NAME" ]; then
+            echo "Could not determine the imported GPG signing key's identity" >&2
+            exit 1
+          fi
           echo "%_gpg_name $KEY_NAME" > ~/.rpmmacros
 
           rpmsign --addsign "$GITHUB_WORKSPACE/public/"*.rpm
