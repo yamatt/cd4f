@@ -9,13 +9,15 @@ on:
       - "RPM-GPG-KEY-claude-desktop"
       - "ANTHROPIC-APT-KEY.asc"
       - ".github/workflows/publish.yml"
+  pull_request:
+    paths:
+      - "claude-desktop.spec"
+      - "RPM-GPG-KEY-claude-desktop"
+      - "ANTHROPIC-APT-KEY.asc"
+      - ".github/workflows/publish.yml"
   schedule:
     - cron: "0 6 * * 1" # Every Monday at 06:00 UTC
   workflow_dispatch:
-
-concurrency:
-  group: pages
-  cancel-in-progress: false
 
 jobs:
   build:
@@ -166,6 +168,10 @@ jobs:
   sign-and-deploy:
     needs:
       - build
+    if: github.event_name != 'pull_request'
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     container:
       image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
