@@ -38,6 +38,17 @@ sudo rm /etc/yum.repos.d/claude-desktop.repo
 
 The RPM becomes available after a successful repository publish. If the install command cannot find the package, check the repository's [Actions](https://github.com/yamatt/cd4f/actions) for the latest build and deployment status.
 
+### Cowork
+
+Cowork needs a working KVM stack, which this package does not set up. Install and enable it yourself:
+
+```bash
+sudo dnf install qemu virtiofsd edk2-ovmf
+sudo usermod -aG kvm "$USER"
+```
+
+Log out and back in for the group change to take effect. This project only repackages Anthropic's unmodified upstream payload and does not patch or automate anything beyond that — if Cowork still reports a missing prerequisite after this, that's a Claude Desktop / KVM environment issue, not a packaging one.
+
 ## Development
 
 The [Fedora Dev Container](.devcontainer/devcontainer.json) provides Fedora and the tools used to unpack the Debian package, build and sign the RPM, and generate DNF repository metadata. Open this repository in VS Code and choose **Reopen in Container** to use it.
