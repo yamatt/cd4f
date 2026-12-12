@@ -42,8 +42,9 @@ jobs:
         run: |
           gpg --batch --import "ANTHROPIC-APT-KEY.asc"
 
-          curl -fsSL "$REPO/dists/stable/InRelease" -o "$RUNNER_TEMP/InRelease"
-          gpg --batch --output "$RUNNER_TEMP/Release" --decrypt "$RUNNER_TEMP/InRelease"
+          curl -fsSL "$REPO/dists/stable/Release" -o "$RUNNER_TEMP/Release"
+          curl -fsSL "$REPO/dists/stable/Release.gpg" -o "$RUNNER_TEMP/Release.gpg"
+          gpg --batch --verify "$RUNNER_TEMP/Release.gpg" "$RUNNER_TEMP/Release"
 
       - name: Download APT package index
         working-directory: ${{ runner.temp }}
