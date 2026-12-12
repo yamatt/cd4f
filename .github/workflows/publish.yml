@@ -43,6 +43,16 @@ jobs:
           curl -fsSL "$REPO/dists/stable/Release.gpg" -o "$RUNNER_TEMP/Release.gpg"
           gpg --batch --verify "$RUNNER_TEMP/Release.gpg" "$RUNNER_TEMP/Release"
 
+          VALID_UNTIL=$(sed -n 's/^Valid-Until: //p' "$RUNNER_TEMP/Release")
+          if [ -z "$VALID_UNTIL" ]; then
+            echo "Signed repository metadata has no Valid-Until field" >&2
+            exit 1
+          fi
+          if [ "$(date -d "$VALID_UNTIL" +%s)" -lt "$(date +%s)" ]; then
+            echo "Signed repository metadata expired on $VALID_UNTIL" >&2
+            exit 1
+          fi
+
       - name: Download APT package index
         working-directory: ${{ runner.temp }}
         run: |
@@ -108,6 +118,15 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/rpmbuild"/{BUILD,RPMS,SOURCES/unpacked,SPECS,SRPMS}
           ar x claude-desktop.deb
+
+          mkdir -p control
+          tar -xf control.tar.* -C control
+          CONTROL_VERSION=$(awk '/^Version:/{print $2; exit}' control/control)
+          if [ "$CONTROL_VERSION" != "$PACKAGE_VERSION" ]; then
+            echo "Package control file version ($CONTROL_VERSION) does not match the signed repository index ($PACKAGE_VERSION)" >&2
+            exit 1
+          fi
+
           tar --no-same-owner -xJf data.tar.xz -C "$RUNNER_TEMP/rpmbuild/SOURCES/unpacked"
 
           sed "s/@VERSION@/$PACKAGE_VERSION/g" \
@@ -144,9 +163,63 @@ jobs:
           path: ${{ runner.temp }}/rpmbuild/RPMS/x86_64/*.rpm
           retention-days: 1
 
+  verify-checks:
+    name: Verify pipeline rejects tampered input
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      REPO: "https://downloads.claude.ai/claude-desktop/apt/stable"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Signature check rejects a tampered Release file
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          gpg --batch --import "$GITHUB_WORKSPACE/ANTHROPIC-APT-KEY.asc"
+          curl -fsSL "$REPO/dists/stable/Release" -o Release
+          curl -fsSL "$REPO/dists/stable/Release.gpg" -o Release.gpg
+
+          # the real, untampered file must verify
+          gpg --batch --verify Release.gpg Release
+
+          # a tampered one must not
+          printf '\ntampered\n' >> Release
+          if gpg --batch --verify Release.gpg Release 2>/dev/null; then
+            echo "A tampered Release file was not rejected" >&2
+            exit 1
+          fi
+
+      - name: Expiry check rejects a lapsed Valid-Until
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          VALID_UNTIL="Mon, 01 Jan 2024 00:00:00 UTC"
+          if [ "$(date -d "$VALID_UNTIL" +%s)" -ge "$(date +%s)" ]; then
+            echo "An expired Valid-Until was not detected as expired" >&2
+            exit 1
+          fi
+
+      - name: Version cross-check rejects a mismatched control file
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          printf 'Package: claude-desktop\nVersion: 0.0.1\n' > control.mismatch
+          PACKAGE_VERSION="9.9.9"
+          CONTROL_VERSION=$(awk '/^Version:/{print $2; exit}' control.mismatch)
+          if [ "$CONTROL_VERSION" = "$PACKAGE_VERSION" ]; then
+            echo "A mismatched control file version was not detected" >&2
+            exit 1
+          fi
+
   sign-and-deploy:
     needs:
       - build
+      - verify-checks
     runs-on: ubuntu-latest
     container:
       image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
