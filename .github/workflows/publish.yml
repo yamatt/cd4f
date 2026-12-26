@@ -225,7 +225,7 @@ jobs:
           createrepo_c "$GITHUB_WORKSPACE/public"
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v5.0.0
+        uses: actions/upload-pages-artifact@v5.0.1
         with:
           path: public
 
